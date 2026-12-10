@@ -1,0 +1,20 @@
+# Adaptive Quadtree RT-DETR (no dense backbone)
+nc: 5
+s_rep: 16
+max_patches: 400
+pretrained_stem: True
+
+# Transformer parameters
+hd: 256        # hidden dimension
+nq: 200        # number of decoder object queries
+nh: 8          # attention heads
+nel: 4         # encoder layers
+ndl: 6         # decoder layers
+d_ffn: 1024    # FFN hidden dim
+dropout: 0.1
+eval_idx: -1
+
+# Contrastive DeNoising (CDN)
+nd: 100
+label_noise_ratio: 0.5
+box_noise_scale: 1.0
