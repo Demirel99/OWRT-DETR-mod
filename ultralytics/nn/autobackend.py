@@ -337,6 +337,15 @@ class AutoBackend(nn.Module):
         Returns:
             (tuple): Tuple containing the raw output tensor, and processed output for visualization (if visualize=True)
         """
+        if isinstance(im, (tuple, list)):
+            tokens, meta, valid_mask = im
+            tokens = tokens.half() if self.fp16 else tokens.float()
+            meta = meta.half() if self.fp16 else meta.float()
+            y = self.model((tokens, meta, valid_mask), augment=augment, visualize=visualize) if augment or visualize else self.model((tokens, meta, valid_mask))
+            if isinstance(y, (list, tuple)):
+                return self.from_numpy(y[0]) if len(y) == 1 else [self.from_numpy(x) for x in y]
+            return self.from_numpy(y)
+            
         b, ch, h, w = im.shape  # batch, channel, height, width
         if self.fp16 and im.dtype != torch.float16:
             im = im.half()  # to FP16
