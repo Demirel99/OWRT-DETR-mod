@@ -8,6 +8,7 @@ import timm
 import torch
 import torch.nn as nn
 
+
 from ultralytics.nn.modules import *
 from ultralytics.utils import DEFAULT_CFG_DICT, DEFAULT_CFG_KEYS, LOGGER, colorstr, emojis, yaml_load
 from ultralytics.utils.checks import check_requirements, check_suffix, check_yaml
@@ -15,6 +16,7 @@ from ultralytics.utils.loss import v8ClassificationLoss, v8DetectionLoss, v8Pose
 from ultralytics.utils.plotting import feature_visualization
 from ultralytics.utils.torch_utils import (fuse_conv_and_bn, fuse_deconv_and_bn, initialize_weights, intersect_dicts,
                                            make_divisible, model_info, scale_img, time_sync)
+from ultralytics.nn.modules.quadtree_rtdetr import QuadtreeRTDETRNet
 
 from ultralytics.nn.modules.rmt import *
 
@@ -515,7 +517,111 @@ class RTDETRDetectionModel(DetectionModel):
         x = head([y[j] for j in head.f], batch)  # head inference
         return x
 
+class QuadtreeRTDETRDetectionModel(BaseModel):
+    """Adaptive Quadtree RT-DETR model operating on pretokenized or live Quadtree patch tokens."""
 
+    def __init__(self, cfg='rtdetr-quadtree.yaml', ch=3, nc=None, verbose=True):
+        super().__init__()
+        self.yaml = cfg if isinstance(cfg, dict) else yaml_model_load(cfg)
+        self.yaml['ch'] = self.yaml.get('ch', ch)
+        if nc and nc != self.yaml.get('nc'):
+            LOGGER.info(f"Overriding model.yaml nc={self.yaml.get('nc')} with nc={nc}")
+            self.yaml['nc'] = nc
+
+        self.nc = int(self.yaml['nc'])
+        self.s_rep = int(self.yaml.get('s_rep', 16))
+        self.max_patches = int(self.yaml.get('max_patches', 400))
+        self.names = {i: f'{i}' for i in range(self.nc)}
+        self.stride = torch.tensor([32.0])
+
+        self.net = QuadtreeRTDETRNet(
+            nc=self.nc,
+            hd=int(self.yaml.get('hd', 256)),
+            nq=int(self.yaml.get('nq', 200)),
+            nh=int(self.yaml.get('nh', 8)),
+            nel=int(self.yaml.get('nel', 4)),
+            ndl=int(self.yaml.get('ndl', 6)),
+            d_ffn=int(self.yaml.get('d_ffn', 1024)),
+            dropout=float(self.yaml.get('dropout', 0.1)),
+            eval_idx=int(self.yaml.get('eval_idx', -1)),
+            nd=int(self.yaml.get('nd', 100)),
+            label_noise_ratio=float(self.yaml.get('label_noise_ratio', 0.5)),
+            box_noise_scale=float(self.yaml.get('box_noise_scale', 1.0)),
+            pretrained_stem=bool(self.yaml.get('pretrained_stem', True)),
+        )
+        # Keep nn.ModuleList container so Ultralytics BaseModel._apply / fuse() work natively
+        self.model = nn.ModuleList([self.net])
+
+        if verbose:
+            self.info()
+            LOGGER.info('')
+
+    def init_criterion(self):
+        from ultralytics.models.utils.loss import RTDETRDetectionLoss
+        return RTDETRDetectionLoss(
+            nc=self.nc,
+            use_vfl=True,
+            use_sl=False,
+            use_emasl=False,
+            use_svfl=False,
+            use_emasvfl=False,
+        )
+
+    def predict(self, x, profile=False, visualize=False, batch=None, augment=False):
+        if isinstance(x, (tuple, list)):
+            tokens, meta, valid_mask = x
+        elif isinstance(x, torch.Tensor) and x.ndim == 4:
+            # Handles dummy 4D tensor from model.info(), get_flops(), AutoBackend.warmup()
+            B = x.shape[0]
+            tokens = torch.zeros((B, self.max_patches, 3, self.s_rep, self.s_rep), device=x.device, dtype=x.dtype)
+            meta = torch.full((B, self.max_patches, 4), 0.5, device=x.device, dtype=x.dtype)
+            meta[..., 2:] = 0.05
+            valid_mask = torch.ones((B, self.max_patches), device=x.device, dtype=torch.bool)
+        else:
+            raise ValueError('QuadtreeRTDETRDetectionModel expects (tokens, meta, valid_mask) or dummy 4D tensor.')
+        return self.net(tokens, meta, valid_mask, batch=batch)
+
+    def loss(self, batch, preds=None):
+        if not hasattr(self, 'criterion'):
+            self.criterion = self.init_criterion()
+
+        img = batch['img']
+        tokens = img[0] if isinstance(img, (tuple, list)) else img
+        bs = len(tokens)
+        batch_idx = batch['batch_idx']
+        gt_groups = [(batch_idx == i).sum().item() for i in range(bs)]
+        targets = {
+            'cls': batch['cls'].to(tokens.device, dtype=torch.long).view(-1),
+            'bboxes': batch['bboxes'].to(device=tokens.device),
+            'batch_idx': batch_idx.to(tokens.device, dtype=torch.long).view(-1),
+            'gt_groups': gt_groups,
+        }
+
+        if preds is None:
+            preds = self.net(tokens, batch['meta'], batch['valid_mask'], batch=targets)
+
+        dec_bboxes, dec_scores, enc_bboxes, enc_scores, dn_meta = preds if self.training else preds[1]
+        if dn_meta is None:
+            dn_bboxes, dn_scores = None, None
+        else:
+            dn_bboxes, dec_bboxes = torch.split(dec_bboxes, dn_meta['dn_num_split'], dim=2)
+            dn_scores, dec_scores = torch.split(dec_scores, dn_meta['dn_num_split'], dim=2)
+
+        dec_bboxes = torch.cat([enc_bboxes.unsqueeze(0), dec_bboxes])
+        dec_scores = torch.cat([enc_scores.unsqueeze(0), dec_scores])
+
+        loss = self.criterion(
+            (dec_bboxes, dec_scores),
+            targets,
+            dn_bboxes=dn_bboxes,
+            dn_scores=dn_scores,
+            dn_meta=dn_meta,
+        )
+        return sum(loss.values()), torch.as_tensor(
+            [loss[k].detach() for k in ['loss_giou', 'loss_class', 'loss_bbox']],
+            device=tokens.device,
+        )
+      
 class Ensemble(nn.ModuleList):
     """Ensemble of models."""
 
