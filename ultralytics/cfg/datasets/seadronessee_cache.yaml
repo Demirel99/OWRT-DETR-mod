@@ -1,0 +1,12 @@
+# SeaDronesSee pretokenized Quadtree cache (active 5 classes; empty supercategory 0 excluded)
+path: /content/SeaDronesSee_cache
+train: train
+val: valid  # change to 'val' if your validation folder is named 'val'
+
+nc: 5
+names:
+  0: boat
+  1: buoy
+  2: jetski
+  3: life_saving_appliances
+  4: swimmer
