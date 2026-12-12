@@ -1,4 +1,16 @@
 import argparse
+from ultralytics import settings
+
+settings.update({
+    'wandb': False,
+    'clearml': False,
+    'mlflow': False,
+    'comet': False,
+    'dvc': False,
+    'neptune': False,
+    'raytune': False,
+})
+
 
 from ultralytics.models.rtdetr.quadtree_train import QuadtreeRTDETR
 
