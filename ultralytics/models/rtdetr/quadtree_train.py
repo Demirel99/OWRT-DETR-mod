@@ -108,6 +108,15 @@ class QuadtreeRTDETRValidator(RTDETRValidator):
 class QuadtreeRTDETRTrainer(RTDETRTrainer):
     """Trainer for QuadtreeRTDETRDetectionModel on CachedQuadtreeDataset."""
 
+    def __init__(self, cfg=None, overrides=None, _callbacks=None):
+      from ultralytics.utils import DEFAULT_CFG
+      super().__init__(cfg or DEFAULT_CFG, overrides, _callbacks)
+      # Keep TensorBoard scalar logging, skip torch.jit.trace graph logging (incompatible with dn_meta=None)
+      self.callbacks['on_train_start'] = [
+          cb for cb in self.callbacks.get('on_train_start', [])
+          if getattr(cb, '__module__', '') != 'ultralytics.utils.callbacks.tensorboard'
+      ]
+      
     def get_model(self, cfg=None, weights=None, verbose=True):
         model = QuadtreeRTDETRDetectionModel(cfg, nc=self.data['nc'], verbose=verbose and RANK == -1)
         if weights:
