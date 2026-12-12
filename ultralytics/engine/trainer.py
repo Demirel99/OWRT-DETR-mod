@@ -296,10 +296,15 @@ class BaseTrainer:
         nw = self.args.warmup_epochs
         last_opt_step = -1
         self.run_callbacks('on_train_start')
-        LOGGER.info(f'Image sizes {self.args.imgsz} train, {self.args.imgsz} val\n'
-                    f'Using {self.train_loader.num_workers * (world_size or 1)} dataloader workers\n'
-                    f"Logging results to {colorstr('bold', self.save_dir)}\n"
-                    f'Starting training for {self.epochs} epochs...')
+        size_msg = (
+            f'Quadtree tokens (max_patches={self.model.max_patches}, patch={self.model.s_rep}x{self.model.s_rep}) train/val\n'
+            if hasattr(self.model, 'max_patches')
+            else f'Image sizes {self.args.imgsz} train, {self.args.imgsz} val\n'
+        )
+        LOGGER.info(f'{size_msg}'
+        f'Using {self.train_loader.num_workers * (world_size or 1)} dataloader workers\n'
+        f"Logging results to {colorstr('bold', self.save_dir)}\n"
+        f'Starting training for {self.epochs} epochs...')
         if self.args.close_mosaic:
             base_idx = (self.epochs - self.args.close_mosaic) * nb
             self.plot_idx.extend([base_idx, base_idx + 1, base_idx + 2])
