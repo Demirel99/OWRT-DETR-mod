@@ -3,6 +3,7 @@ nc: 5
 s_rep: 16
 max_patches: 400
 pretrained_stem: True
+grad_checkpoint: True
 
 # Transformer parameters
 hd: 256        # hidden dimension
