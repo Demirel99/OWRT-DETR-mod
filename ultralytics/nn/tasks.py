@@ -8,15 +8,14 @@ import timm
 import torch
 import torch.nn as nn
 
-
 from ultralytics.nn.modules import *
+from ultralytics.nn.modules.quadtree_rtdetr import QuadtreeRTDETRNet
 from ultralytics.utils import DEFAULT_CFG_DICT, DEFAULT_CFG_KEYS, LOGGER, colorstr, emojis, yaml_load
 from ultralytics.utils.checks import check_requirements, check_suffix, check_yaml
 from ultralytics.utils.loss import v8ClassificationLoss, v8DetectionLoss, v8PoseLoss, v8SegmentationLoss
 from ultralytics.utils.plotting import feature_visualization
 from ultralytics.utils.torch_utils import (fuse_conv_and_bn, fuse_deconv_and_bn, initialize_weights, intersect_dicts,
                                            make_divisible, model_info, scale_img, time_sync)
-from ultralytics.nn.modules.quadtree_rtdetr import QuadtreeRTDETRNet
 
 from ultralytics.nn.modules.rmt import *
 
@@ -517,6 +516,7 @@ class RTDETRDetectionModel(DetectionModel):
         x = head([y[j] for j in head.f], batch)  # head inference
         return x
 
+
 class QuadtreeRTDETRDetectionModel(BaseModel):
     """Adaptive Quadtree RT-DETR model operating on pretokenized or live Quadtree patch tokens."""
 
@@ -548,6 +548,7 @@ class QuadtreeRTDETRDetectionModel(BaseModel):
             label_noise_ratio=float(self.yaml.get('label_noise_ratio', 0.5)),
             box_noise_scale=float(self.yaml.get('box_noise_scale', 1.0)),
             pretrained_stem=bool(self.yaml.get('pretrained_stem', True)),
+            grad_checkpoint=bool(self.yaml.get('grad_checkpoint', True)),
         )
         # Keep nn.ModuleList container so Ultralytics BaseModel._apply / fuse() work natively
         self.model = nn.ModuleList([self.net])
@@ -621,7 +622,8 @@ class QuadtreeRTDETRDetectionModel(BaseModel):
             [loss[k].detach() for k in ['loss_giou', 'loss_class', 'loss_bbox']],
             device=tokens.device,
         )
-      
+
+
 class Ensemble(nn.ModuleList):
     """Ensemble of models."""
 
@@ -703,7 +705,7 @@ def torch_safe_load(weight):
                 'ultralytics.yolo.utils': 'ultralytics.utils',
                 'ultralytics.yolo.v8': 'ultralytics.models.yolo',
                 'ultralytics.yolo.data': 'ultralytics.data'}):  # for legacy 8.0 Classify and Pose models
-            return torch.load(file, map_location='cpu'), file  # load
+            return torch.load(file, map_location='cpu', weights_only=False), file  # load
 
     except ModuleNotFoundError as e:  # e.name is missing module name
         if e.name == 'models':
@@ -719,7 +721,7 @@ def torch_safe_load(weight):
                        f"run a command with an official YOLOv8 model, i.e. 'yolo predict model=yolov8n.pt'")
         check_requirements(e.name)  # install missing module
 
-        return torch.load(file, map_location='cpu'), file  # load
+        return torch.load(file, map_location='cpu', weights_only=False), file  # load
 
 
 def attempt_load_weights(weights, device=None, inplace=True, fuse=False):
@@ -845,7 +847,6 @@ def parse_model(d, ch, verbose=True, warehouse_manager=None):  # model_dict, inp
 
             args = [c1, c2, *args[1:]]
 
-            
             if m in (BottleneckCSP, C1, C2, C2f, C3, C3TR, C3Ghost, C3x, RepC3, RetBlockC3):
                 args.insert(2, n)  # number of repeats
                 n = 1
@@ -869,8 +870,8 @@ def parse_model(d, ch, verbose=True, warehouse_manager=None):  # model_dict, inp
             args.insert(1, [ch[x] for x in f])
         elif isinstance(m, str):
             t = m
-            if len(args) == 2:        
-                m = timm.create_model(m, pretrained=args[0], pretrained_cfg_overlay={'file':args[1]}, features_only=True)
+            if len(args) == 2:
+                m = timm.create_model(m, pretrained=args[0], pretrained_cfg_overlay={'file': args[1]}, features_only=True)
             elif len(args) == 1:
                 m = timm.create_model(m, pretrained=args[0], features_only=True)
             c2 = m.feature_info.channels()
@@ -886,7 +887,7 @@ def parse_model(d, ch, verbose=True, warehouse_manager=None):  # model_dict, inp
             args = [c1, c2]
         elif m is Soem:
             args = [ch[f[-1]]]
-        
+
         elif m is Blocks:
             block_type = globals()[args[1]]
             c1, c2 = ch[f], args[0] * block_type.expansion
@@ -899,14 +900,14 @@ def parse_model(d, ch, verbose=True, warehouse_manager=None):  # model_dict, inp
             m_ = m
             m_.backbone = True
         else:
-            m_ = nn.Sequential(*(m(*args) for _ in range(n))) if n > 1 else m(*args)  
-            t = str(m)[8:-2].replace('__main__.', '')  
-        
-        m_.np = sum(x.numel() for x in m_.parameters()) 
-        m_.i, m_.f, m_.type = i + 4 if is_backbone else i, f, t  
+            m_ = nn.Sequential(*(m(*args) for _ in range(n))) if n > 1 else m(*args)
+            t = str(m)[8:-2].replace('__main__.', '')
+
+        m_.np = sum(x.numel() for x in m_.parameters())
+        m_.i, m_.f, m_.type = i + 4 if is_backbone else i, f, t
         if verbose:
-            LOGGER.info(f'{i:>3}{str(f):>20}{n_:>3}{m_.np:10.0f}  {t:<45}{str(args):<30}')  
-        save.extend(x % (i + 4 if is_backbone else i) for x in ([f] if isinstance(f, int) else f) if x != -1)  
+            LOGGER.info(f'{i:>3}{str(f):>20}{n_:>3}{m_.np:10.0f}  {t:<45}{str(args):<30}')
+        save.extend(x % (i + 4 if is_backbone else i) for x in ([f] if isinstance(f, int) else f) if x != -1)
         layers.append(m_)
         if i == 0:
             ch = []
@@ -929,7 +930,7 @@ def yaml_model_load(path):
         LOGGER.warning(f'WARNING ⚠️ Ultralytics YOLO P6 models now use -p6 suffix. Renaming {path.stem} to {new_stem}.')
         path = path.with_name(new_stem + path.suffix)
 
-    unified_path = re.sub(r'(\d+)([nslmx])(.+)?$', r'\1\3', str(path))  
+    unified_path = re.sub(r'(\d+)([nslmx])(.+)?$', r'\1\3', str(path))
     yaml_file = check_yaml(unified_path, hard=False) or check_yaml(path)
     d = yaml_load(yaml_file)  # model dict
     d['scale'] = guess_model_scale(path)
@@ -951,7 +952,7 @@ def guess_model_scale(model_path):
     """
     with contextlib.suppress(AttributeError):
         import re
-        return re.search(r'yolov\d+([nslmx])', Path(model_path).stem).group(1)  
+        return re.search(r'yolov\d+([nslmx])', Path(model_path).stem).group(1)
     return ''
 
 
